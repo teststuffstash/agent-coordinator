@@ -174,11 +174,23 @@ jobs:
           OWNER="${{ github.repository_owner }}"
           VAR=AGENT_COORDINATOR_IMAGE; IMG="registry.teststuff.net/agent-coordinator"; NEWREF="${IMG}:${TAG}"
           git clone --quiet --depth 1 "https://x-access-token:${GH_TOKEN}@github.com/${OWNER}/homelab.git" h && cd h
-          cur=$(grep -m1 "^${VAR}=" agents/images.env | cut -d= -f2-)
-          [ "$cur" = "$NEWREF" ] && { echo "images.env already ${VAR}=${NEWREF}"; exit 0; }
+          # The pin file moves to argocd/components/agent-images/ (one file every in-cluster consumer
+          # reads through a kustomize Component, homelab FU-328); write whichever exists so this lane
+          # works on both sides of the move.
+          PINF=argocd/components/agent-images/images.env; [ -f "$PINF" ] || PINF=agents/images.env
+          cur=$(grep -m1 "^${VAR}=" "$PINF" | cut -d= -f2-)
+          [ "$cur" = "$NEWREF" ] && { echo "$PINF already ${VAR}=${NEWREF}"; exit 0; }
           git config user.name "homelab-deploy[bot]"; git config user.email "homelab-deploy[bot]@users.noreply.github.com"
           git checkout -q -B deploy/agent-coordinator
-          sed -i -E "s#^(${VAR}=).*#\1${NEWREF}#" agents/images.env
+          sed -i -E "s#^(${VAR}=).*#\1${NEWREF}#" "$PINF"
+          # In the new layout the Component's kustomization.yaml carries the same pin for the kustomize images
+          # transformer (one flow-style line per image) — written in the same commit, matched by name.
+          if [ "$PINF" != agents/images.env ]; then
+            K=argocd/components/agent-images/kustomization.yaml
+            grep -qE "name: ${IMG}, newTag: " "$K" \
+              || { echo "::error::no '{ name: ${IMG}, newTag: … }' line in $K — refusing a half-bumped PR"; exit 1; }
+            sed -i -E "s#(name: ${IMG}, newTag: )[^ }]+#\1${TAG}#" "$K"
+          fi
           # ONE PIN, ONE FILE (homelab FU-152, 2026-08-07). This used to `git grep` the tag and
           # rewrite every manifest carrying it — 8 files under agents/coordinator/ and growing as
           # manifests were added. Seven are CODEOWNERS-owned, so the bump could never auto-merge
@@ -189,11 +201,15 @@ jobs:
           # ⚠ FAIL LOUDLY if the line is missing. Silently writing nothing here would ship a PR
           # that bumps images.env alone, leaving every in-cluster pod on the OLD image while the
           # PR looks correct — the failure this lane is least able to notice.
-          if ! grep -qE '^\s+newTag: ' agents/coordinator/kustomization.yaml 2>/dev/null; then
-            echo "::error::agents/coordinator/kustomization.yaml has no newTag: line — the kustomize pin moved or the file is gone; refusing to open a half-bumped PR"
-            exit 1
+          # After the move the Component supplies the tag to every consumer and the kustomize newTag is
+          # gone; before it, the newTag line is the second half of the pin and stays mandatory.
+          if [ "$PINF" = agents/images.env ]; then
+            if ! grep -qE '^\s+newTag: ' agents/coordinator/kustomization.yaml 2>/dev/null; then
+              echo "::error::agents/coordinator/kustomization.yaml has no newTag: line — the kustomize pin moved or the file is gone; refusing to open a half-bumped PR"
+              exit 1
+            fi
+            sed -i -E "s#^(\s+newTag: ).*#\1${TAG}#" agents/coordinator/kustomization.yaml
           fi
-          sed -i -E "s#^(\s+newTag: ).*#\1${TAG}#" agents/coordinator/kustomization.yaml
           # FU-152 (ruled 2026-10-14): kustomize cannot reach the two literal pins outside
           # agents/coordinator/ — the AgentStack Composition (the per-stack scan/review/janitor
           # CronWorkflows, a go-template string) and registry-cache gc-mirrors. They sat two
