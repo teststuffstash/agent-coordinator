@@ -18,7 +18,10 @@ references the image by tag.
 
 `FROM node:22-bookworm-slim` + the **Claude Code CLI** (`@anthropic-ai/claude-code`) and the tools the
 coordinator runbook needs: `kubectl` (talks to the cluster via the pod's ServiceAccount), `gh` + `git`
-(read/label issues, open/merge PRs), `python3` + `jq` (the budget estimator + JSON). It bakes **no**
+(read/label issues, open/merge PRs), `python3` + `jq` (the budget estimator + JSON), and the **Codex
+CLI** (`@openai/codex`) + `agent-codex` (the worker's headless seam) for the codex harness — the
+reviewer and coordinator ride the agent-gateway's codex rail when it admits them there (homelab
+`gateway/specs/endpoints/sessions.md`). It bakes **no**
 homelab content — the brief, launchers, and estimator are cloned at runtime from homelab, so the
 coordinator always runs the current main.
 
@@ -32,7 +35,10 @@ The image tag is **content-addressed by `coordinator/Dockerfile`**: `YYYY-MM-DD-
 `:latest` tracks `master`. `claude` (npm) and `kubectl` are pinned to homelab's **version-set stamp**
 (`version-sets/devbox.lock`, stamped weekly by homelab's devbox-update — homelab#2014): the same
 claude-code the worker image runs, kubectl bounded to the fleet minor; the build reads the stamp from
-homelab master (build ARGs, or the Dockerfile's own `ADD` when they are empty). ⚠️ `gh` (apt) still
+homelab master (build ARGs, or the Dockerfile's own `ADD` when they are empty). `codex` is pinned to
+the worker image's lock instead (agent-runtime `agent-base/devbox.lock`, `codex@latest`), and
+`agent-codex` is `ADD`ed from agent-runtime master, so a coordinator codex ride runs the worker's CLI
+and seam. ⚠️ `gh` (apt) still
 installs at `@latest`, so the *content* can drift without a Dockerfile change.
 
 ## Build
