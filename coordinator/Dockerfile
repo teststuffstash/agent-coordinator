@@ -1,7 +1,9 @@
 # agent-coordinator — Claude Code as the coordinator, in a pod.
 #
 # Bundles just what the coordinator runbook needs: the `claude` CLI (subscription auth via
-# CLAUDE_CODE_OAUTH_TOKEN), kubectl (talks to the cluster via the pod's ServiceAccount), gh + git
+# CLAUDE_CODE_OAUTH_TOKEN), the `codex` CLI + the `agent-codex` seam (the codex harness — the
+# reviewer and coordinator ride the codex rail of the homelab agent-gateway when it admits them
+# there, and the harness follows the rail: homelab gateway/specs/endpoints/sessions.md), kubectl (talks to the cluster via the pod's ServiceAccount), gh + git
 # (read/label issues, merge PRs), and python3/jq (the budget estimator + JSON). The homelab repo
 # (brief + launchers + estimator) is cloned at runtime by `agents/coordinator-session.sh`, not baked
 # in, so the coordinator always runs the current main.
@@ -18,9 +20,18 @@ FROM node:26-bookworm-slim
 # passes them as ARGs (build-image.yaml sparse-fetches the stamp from homelab master); an EMPTY ARG
 # makes the build read the same stamp itself (the ADD below), so a bare `docker build` / ci.yaml is
 # pinned too — never an unpinned fallback. No hand version lives in this file any more.
+#
+# CODEX is not in homelab's version sets: its one home is the WORKER image's lock (agent-runtime
+# `agent-base/devbox.lock`, `codex@latest`), read the same way, so a reviewer/coordinator codex
+# ride runs the exact CLI a worker ride does. `agent-codex` (the headless seam: renders
+# $CODEX_HOME/config.toml from the gateway env, runs `codex exec --json` in $WORKDIR, tees to
+# $RUN_LOG) is ADDed from the same repo's master — one copy, never a drifting vendored twin.
 ARG CLAUDE_CODE_VERSION=""
 ARG KUBECTL_VERSION=""
+ARG CODEX_VERSION=""
 ADD https://raw.githubusercontent.com/teststuffstash/homelab/master/version-sets/devbox.lock /opt/version-sets.lock
+ADD https://raw.githubusercontent.com/teststuffstash/agent-runtime/master/agent-base/devbox.lock /opt/agent-base.lock
+ADD --chmod=755 https://raw.githubusercontent.com/teststuffstash/agent-runtime/master/agent-base/agent-codex /usr/local/bin/agent-codex
 
 # OS tools + gh (official apt repo) + kubectl (the version-set stamp, bounded to the fleet minor).
 RUN set -eux; \
@@ -30,8 +41,9 @@ RUN set -eux; \
     stamp() { jq -er --arg t "$1" '.packages | to_entries[] | select(.key | startswith($t + "@")) | .value.version' /opt/version-sets.lock; }; \
     CLAUDE_CODE_VERSION="${CLAUDE_CODE_VERSION:-$(stamp claude-code)}"; \
     KUBECTL_VERSION="${KUBECTL_VERSION:-$(stamp kubectl)}"; KUBECTL_VERSION="v${KUBECTL_VERSION#v}"; \
-    test -n "$CLAUDE_CODE_VERSION"; test "$KUBECTL_VERSION" != v; \
-    echo "version set: claude-code ${CLAUDE_CODE_VERSION}, kubectl ${KUBECTL_VERSION}"; \
+    CODEX_VERSION="${CODEX_VERSION:-$(jq -er '.packages["codex@latest"].version' /opt/agent-base.lock)}"; \
+    test -n "$CLAUDE_CODE_VERSION"; test "$KUBECTL_VERSION" != v; test -n "$CODEX_VERSION"; \
+    echo "version set: claude-code ${CLAUDE_CODE_VERSION}, kubectl ${KUBECTL_VERSION}, codex ${CODEX_VERSION}"; \
     # gh
     curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg \
         -o /usr/share/keyrings/githubcli-archive-keyring.gpg; \
@@ -51,6 +63,11 @@ RUN set -eux; \
     # Claude Code CLI — pinned to the stamp (the worker's nix-resolved version), never npm latest
     npm install -g "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}"; \
     claude --version | grep -qF "$CLAUDE_CODE_VERSION"; \
+    # Codex CLI — pinned to the worker's lock; the native binary arrives as the package's
+    # os/cpu-filtered optional dependency (@openai/codex-linux-x64), which a global install pulls
+    npm install -g "@openai/codex@${CODEX_VERSION}"; \
+    codex --version | grep -qF "$CODEX_VERSION"; \
+    bash -n /usr/local/bin/agent-codex; \
     /usr/local/bin/kubectl version --client | grep -qF "$KUBECTL_VERSION"; \
     rm -rf /var/lib/apt/lists/*
 
@@ -63,12 +80,13 @@ RUN set -eux; \
 #     skipDangerousModePermissionPrompt:true + a permissive permissions.allow — copied from the jail's
 #     ~/.claude/settings.json, which is how it never prompts.
 # Auth comes from CLAUDE_CODE_OAUTH_TOKEN at runtime. Owned by the non-root node user (uid 1000).
-RUN mkdir -p /home/node/.claude /work \
+# ~/.codex is agent-codex's default CODEX_HOME (it renders config.toml there; no auth is baked).
+RUN mkdir -p /home/node/.claude /home/node/.codex /work \
     && printf '%s\n' '{"hasCompletedOnboarding":true,"projects":{"/work/homelab":{"hasTrustDialogAccepted":true}}}' \
         > /home/node/.claude.json \
     && printf '%s\n' '{"permissions":{"allow":["Bash(*)","Read(*)","Edit(*)","Write(*)","WebSearch(*)","WebFetch(*)"]},"skipDangerousModePermissionPrompt":true}' \
         > /home/node/.claude/settings.json \
-    && chown -R node:node /home/node/.claude /home/node/.claude.json /work
+    && chown -R node:node /home/node/.claude /home/node/.claude.json /home/node/.codex /work
 
 # A long coordinator session outlives a 1h GitHub App token. ESO refreshes it in the coordinator-git
 # Secret (~hourly); the launcher mounts that Secret as a FILE (kubelet keeps it current), so shadow
