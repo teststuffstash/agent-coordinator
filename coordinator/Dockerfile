@@ -3,7 +3,9 @@
 # Bundles just what the coordinator runbook needs: the `claude` CLI (subscription auth via
 # CLAUDE_CODE_OAUTH_TOKEN), the `codex` CLI + the `agent-codex` seam (the codex harness — the
 # reviewer and coordinator ride the codex rail of the homelab agent-gateway when it admits them
-# there, and the harness follows the rail: homelab gateway/specs/endpoints/sessions.md), kubectl (talks to the cluster via the pod's ServiceAccount), gh + git
+# there, and the harness follows the rail: homelab gateway/specs/endpoints/sessions.md), the
+# `opencode` and `goose` CLIs (the two harnesses for openai-dialect models, so the OpenCode Go rail
+# can take these pods too — homelab#4659), kubectl (talks to the cluster via the pod's ServiceAccount), gh + git
 # (read/label issues, merge PRs), and python3/jq (the budget estimator + JSON). The homelab repo
 # (brief + launchers + estimator) is cloned at runtime by `agents/coordinator-session.sh`, not baked
 # in, so the coordinator always runs the current main.
@@ -29,6 +31,11 @@ FROM node:26-bookworm-slim
 ARG CLAUDE_CODE_VERSION=""
 ARG KUBECTL_VERSION=""
 ARG CODEX_VERSION=""
+# OPENCODE and GOOSE have the same home as codex: the worker image's lock (`opencode@latest`,
+# `goose-cli@latest`). Neither is installed from nixpkgs here, so each comes as its upstream
+# release binary of exactly that version, and the build fails when `--version` disagrees.
+ARG OPENCODE_VERSION=""
+ARG GOOSE_VERSION=""
 ADD https://raw.githubusercontent.com/teststuffstash/homelab/master/version-sets/devbox.lock /opt/version-sets.lock
 ADD https://raw.githubusercontent.com/teststuffstash/agent-runtime/master/agent-base/devbox.lock /opt/agent-base.lock
 ADD --chmod=755 https://raw.githubusercontent.com/teststuffstash/agent-runtime/master/agent-base/agent-codex /usr/local/bin/agent-codex
@@ -37,13 +44,16 @@ ADD --chmod=755 https://raw.githubusercontent.com/teststuffstash/agent-runtime/m
 RUN set -eux; \
     apt-get update; \
     apt-get install -y --no-install-recommends \
-        ca-certificates curl git jq python3 gnupg less bash; \
+        ca-certificates curl git jq python3 gnupg less bash bzip2; \
     stamp() { jq -er --arg t "$1" '.packages | to_entries[] | select(.key | startswith($t + "@")) | .value.version' /opt/version-sets.lock; }; \
     CLAUDE_CODE_VERSION="${CLAUDE_CODE_VERSION:-$(stamp claude-code)}"; \
     KUBECTL_VERSION="${KUBECTL_VERSION:-$(stamp kubectl)}"; KUBECTL_VERSION="v${KUBECTL_VERSION#v}"; \
     CODEX_VERSION="${CODEX_VERSION:-$(jq -er '.packages["codex@latest"].version' /opt/agent-base.lock)}"; \
+    OPENCODE_VERSION="${OPENCODE_VERSION:-$(jq -er '.packages["opencode@latest"].version' /opt/agent-base.lock)}"; \
+    GOOSE_VERSION="${GOOSE_VERSION:-$(jq -er '.packages["goose-cli@latest"].version' /opt/agent-base.lock)}"; \
     test -n "$CLAUDE_CODE_VERSION"; test "$KUBECTL_VERSION" != v; test -n "$CODEX_VERSION"; \
-    echo "version set: claude-code ${CLAUDE_CODE_VERSION}, kubectl ${KUBECTL_VERSION}, codex ${CODEX_VERSION}"; \
+    test -n "$OPENCODE_VERSION"; test -n "$GOOSE_VERSION"; \
+    echo "version set: claude-code ${CLAUDE_CODE_VERSION}, kubectl ${KUBECTL_VERSION}, codex ${CODEX_VERSION}, opencode ${OPENCODE_VERSION}, goose ${GOOSE_VERSION}"; \
     # gh
     curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg \
         -o /usr/share/keyrings/githubcli-archive-keyring.gpg; \
@@ -68,6 +78,17 @@ RUN set -eux; \
     npm install -g "@openai/codex@${CODEX_VERSION}"; \
     codex --version | grep -qF "$CODEX_VERSION"; \
     bash -n /usr/local/bin/agent-codex; \
+    # opencode + goose — the upstream release binary of the worker lock's version (both are
+    # single files linked against glibc; bookworm's is new enough for either). opencode is the
+    # `-baseline` build: the default one needs AVX2 and dies with SIGILL on the nodes without it
+    # (homelab agents/README.md), and nothing pins these pods or this build to AVX2 nodes.
+    curl -fsSLo /tmp/opencode.tgz "https://github.com/sst/opencode/releases/download/v${OPENCODE_VERSION}/opencode-linux-x64-baseline.tar.gz"; \
+    tar -xzf /tmp/opencode.tgz -C /usr/local/bin opencode; \
+    curl -fsSLo /tmp/goose.tbz "https://github.com/block/goose/releases/download/v${GOOSE_VERSION}/goose-x86_64-unknown-linux-gnu.tar.bz2"; \
+    tar -xjf /tmp/goose.tbz -C /usr/local/bin ./goose; \
+    chmod +x /usr/local/bin/opencode /usr/local/bin/goose; rm /tmp/opencode.tgz /tmp/goose.tbz; \
+    opencode --version | grep -qF "$OPENCODE_VERSION"; \
+    goose --version | grep -qF "$GOOSE_VERSION"; \
     /usr/local/bin/kubectl version --client | grep -qF "$KUBECTL_VERSION"; \
     rm -rf /var/lib/apt/lists/*
 
@@ -81,12 +102,13 @@ RUN set -eux; \
 #     ~/.claude/settings.json, which is how it never prompts.
 # Auth comes from CLAUDE_CODE_OAUTH_TOKEN at runtime. Owned by the non-root node user (uid 1000).
 # ~/.codex is agent-codex's default CODEX_HOME (it renders config.toml there; no auth is baked).
-RUN mkdir -p /home/node/.claude /home/node/.codex /work \
+# ~/.config and ~/.local/share are where opencode and goose keep config and session state.
+RUN mkdir -p /home/node/.claude /home/node/.codex /home/node/.config /home/node/.local/share /work \
     && printf '%s\n' '{"hasCompletedOnboarding":true,"projects":{"/work/homelab":{"hasTrustDialogAccepted":true}}}' \
         > /home/node/.claude.json \
     && printf '%s\n' '{"permissions":{"allow":["Bash(*)","Read(*)","Edit(*)","Write(*)","WebSearch(*)","WebFetch(*)"]},"skipDangerousModePermissionPrompt":true}' \
         > /home/node/.claude/settings.json \
-    && chown -R node:node /home/node/.claude /home/node/.claude.json /home/node/.codex /work
+    && chown -R node:node /home/node/.claude /home/node/.claude.json /home/node/.codex /home/node/.config /home/node/.local /work
 
 # A long coordinator session outlives a 1h GitHub App token. ESO refreshes it in the coordinator-git
 # Secret (~hourly); the launcher mounts that Secret as a FILE (kubelet keeps it current), so shadow

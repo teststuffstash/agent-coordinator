@@ -21,7 +21,8 @@ coordinator runbook needs: `kubectl` (talks to the cluster via the pod's Service
 (read/label issues, open/merge PRs), `python3` + `jq` (the budget estimator + JSON), and the **Codex
 CLI** (`@openai/codex`) + `agent-codex` (the worker's headless seam) for the codex harness — the
 reviewer and coordinator ride the agent-gateway's codex rail when it admits them there (homelab
-`gateway/specs/endpoints/sessions.md`). It bakes **no**
+`gateway/specs/endpoints/sessions.md`) — and the **opencode** and **goose** CLIs, the two harnesses
+for openai-dialect models, so the OpenCode Go rail can take these pods as well (homelab#4659). It bakes **no**
 homelab content — the brief, launchers, and estimator are cloned at runtime from homelab, so the
 coordinator always runs the current main.
 
@@ -38,7 +39,9 @@ claude-code the worker image runs, kubectl bounded to the fleet minor; the build
 homelab master (build ARGs, or the Dockerfile's own `ADD` when they are empty). `codex` is pinned to
 the worker image's lock instead (agent-runtime `agent-base/devbox.lock`, `codex@latest`), and
 `agent-codex` is `ADD`ed from agent-runtime master, so a coordinator codex ride runs the worker's CLI
-and seam. ⚠️ `gh` (apt) still
+and seam. `opencode` and `goose` are pinned to the same lock (`opencode@latest`, `goose-cli@latest`):
+each is fetched as its upstream release binary of that version, and the build fails when
+`--version` prints another. ⚠️ `gh` (apt) still
 installs at `@latest`, so the *content* can drift without a Dockerfile change.
 
 ## Build
