@@ -79,8 +79,10 @@ RUN set -eux; \
     codex --version | grep -qF "$CODEX_VERSION"; \
     bash -n /usr/local/bin/agent-codex; \
     # opencode + goose — the upstream release binary of the worker lock's version (both are
-    # single files linked against glibc; bookworm's is new enough for either)
-    curl -fsSLo /tmp/opencode.tgz "https://github.com/sst/opencode/releases/download/v${OPENCODE_VERSION}/opencode-linux-x64.tar.gz"; \
+    # single files linked against glibc; bookworm's is new enough for either). opencode is the
+    # `-baseline` build: the default one needs AVX2 and dies with SIGILL on the nodes without it
+    # (homelab agents/README.md), and nothing pins these pods or this build to AVX2 nodes.
+    curl -fsSLo /tmp/opencode.tgz "https://github.com/sst/opencode/releases/download/v${OPENCODE_VERSION}/opencode-linux-x64-baseline.tar.gz"; \
     tar -xzf /tmp/opencode.tgz -C /usr/local/bin opencode; \
     curl -fsSLo /tmp/goose.tbz "https://github.com/block/goose/releases/download/v${GOOSE_VERSION}/goose-x86_64-unknown-linux-gnu.tar.bz2"; \
     tar -xjf /tmp/goose.tbz -C /usr/local/bin ./goose; \
