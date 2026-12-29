@@ -110,16 +110,13 @@ RUN mkdir -p /home/node/.claude /home/node/.codex /home/node/.config /home/node/
         > /home/node/.claude/settings.json \
     && chown -R node:node /home/node/.claude /home/node/.claude.json /home/node/.codex /home/node/.config /home/node/.local /work
 
-# A long coordinator session outlives a 1h GitHub App token. ESO refreshes it in the coordinator-git
-# Secret (~hourly); the launcher mounts that Secret as a FILE (kubelet keeps it current), so shadow
-# `gh` with a wrapper that reads the LIVE token from $GH_TOKEN_FILE per call — never a stale env
-# snapshot. Falls back to the inherited GH_TOKEN env when the file is absent (older launcher).
-RUN printf '%s\n' \
-      '#!/bin/sh' \
-      ': "${GH_TOKEN_FILE:=/var/run/coordinator-git/GH_TOKEN}"' \
-      'if [ -r "$GH_TOKEN_FILE" ]; then GH_TOKEN="$(cat "$GH_TOKEN_FILE")"; export GH_TOKEN; fi' \
-      'exec /usr/bin/gh "$@"' \
-      > /usr/local/bin/gh && chmod +x /usr/local/bin/gh
+# A session can outlive its ~1h GitHub App token, so `gh` is shadowed by a wrapper that takes a live
+# token per call: from the mounted Secret file, or from the homelab git broker where the loop
+# namespace holds no Secret (homelab FU-171). The rules are in gh-wrapper.sh; its test runs here, so
+# a broken wrapper fails the build.
+COPY --chmod=0755 coordinator/gh-wrapper.sh /usr/local/bin/gh
+RUN --mount=type=bind,source=coordinator/gh-wrapper-test.sh,target=/tmp/gh-wrapper-test.sh \
+    sh /tmp/gh-wrapper-test.sh /usr/local/bin/gh
 
 # Workflow templates run scripts as `bash -lc '…'` (the container's direct command → SHLVL=1).
 # At login-shell EXIT, Debian's skel ~/.bash_logout runs clear_console, which fails without a
