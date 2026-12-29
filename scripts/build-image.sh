@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build + tag the agent-coordinator image, content-addressed by its Dockerfile (same Dockerfile → the
+# Build + tag the agent-coordinator image, content-addressed by coordinator/ (same files → the
 # same tag). Mirrors the CI workflow (.github/workflows/build-image.yaml) so `local == CI`. CI is the
 # normal path (every push to master builds + pushes); this is the manual/escape-hatch mirror.
 #
@@ -10,8 +10,8 @@ cd "$(dirname "$0")/.."
 
 REGISTRY="${REGISTRY:-registry.teststuff.net}"
 IMAGE="$REGISTRY/agent-coordinator"
-DOCKERHASH="$(sha256sum coordinator/Dockerfile | cut -c1-8)"
-TAG="$(date -u +%Y-%m-%d)-${DOCKERHASH}"
+SRCHASH="$(cd coordinator && find . -type f | LC_ALL=C sort | xargs sha256sum | sha256sum | cut -c1-8)"
+TAG="$(date -u +%Y-%m-%d)-${SRCHASH}"
 
 echo "→ building $IMAGE:$TAG (+ :latest)"
 docker build -f coordinator/Dockerfile -t "$IMAGE:$TAG" -t "$IMAGE:latest" .

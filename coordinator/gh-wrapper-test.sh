@@ -23,6 +23,8 @@ t() { # name, expected token, expected broker calls (0|1), env…
 }
 printf filetok > "$d/file"
 t "a mounted file wins, no broker call"      filetok 0 GH_TOKEN=start LOOP_GIT_ROLE=reviewer LOOP_GIT_START_TOKEN=start GH_TOKEN_FILE="$d/file"
+touch "$d/empty"
+t "an empty file is no file"                 fresh   1 GH_TOKEN=start LOOP_GIT_ROLE=reviewer LOOP_GIT_START_TOKEN=start GH_TOKEN_FILE="$d/empty"
 t "the start token is renewed"               fresh   1 GH_TOKEN=start LOOP_GIT_ROLE=reviewer LOOP_GIT_START_TOKEN=start
 grep -q 'ns=x-agents&role=reviewer$' "$d/args" || { echo "FAIL request: $(cat "$d/args")"; fail=1; }
 [ "$(cat "$d/stdin")" = "Authorization: Bearer sa-bearer" ] || { echo "FAIL bearer header"; fail=1; }
@@ -30,6 +32,11 @@ grep -q 'ns=x-agents&role=reviewer$' "$d/args" || { echo "FAIL request: $(cat "$
 t "a token the caller chose is kept"         intake  0 GH_TOKEN=intake LOOP_GIT_ROLE=coordinator LOOP_GIT_START_TOKEN=start
 t "no role from the launcher: no call"       start   0 GH_TOKEN=start LOOP_GIT_START_TOKEN=start
 t "no start token from the launcher: no call" start  0 GH_TOKEN=start LOOP_GIT_ROLE=coordinator
+# A process under gh sees a matching pair, so its own gh calls renew: a shell alias prints both.
+HOME="$d" /usr/bin/gh alias set pair '!echo "$GH_TOKEN $LOOP_GIT_START_TOKEN"' >/dev/null 2>&1
+pair="$(env -u GITHUB_TOKEN -u GH_CONFIG_DIR -u XDG_CONFIG_HOME PATH="$d/bin:$PATH" STUB="$d" HOME="$d" GH_TOKEN_FILE="$d/none" \
+  GH_TOKEN=start LOOP_GIT_ROLE=reviewer LOOP_GIT_START_TOKEN=start sh "$w" pair 2>/dev/null)" || pair="<failed>"
+if [ "$pair" = "fresh fresh" ]; then echo "ok   a child of gh can renew again"; else echo "FAIL a child of gh can renew again: $pair"; fail=1; fi
 touch "$d/down"
 t "broker down: the start token is used"     start   1 GH_TOKEN=start LOOP_GIT_ROLE=coordinator LOOP_GIT_START_TOKEN=start
 exit "$fail"
