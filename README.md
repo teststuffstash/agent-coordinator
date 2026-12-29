@@ -32,7 +32,8 @@ deliberately does **not** carry `ANTHROPIC_API_KEY` — it would take auth prece
 
 ## Versioning
 
-The image tag is **content-addressed by `coordinator/Dockerfile`**: `YYYY-MM-DD-<dockerhash8>`.
+The image tag is **content-addressed by the files in `coordinator/`** in a local build: `YYYY-MM-DD-<hash8>`; CI tags
+`YYYY.M.D-g<git sha>`.
 `:latest` tracks `master`. `claude` (npm) and `kubectl` are pinned to homelab's **version-set stamp**
 (`version-sets/devbox.lock`, stamped weekly by homelab's devbox-update — homelab#2014): the same
 claude-code the worker image runs, kubectl bounded to the fleet minor; the build reads the stamp from
